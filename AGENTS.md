@@ -66,11 +66,20 @@ private (`ima::appraise::fixmode`, `ima::appraise::relabel`, both
   - When `$manage` (`policy.pp`): creates `/etc/ima` (`0750`) and
     `/etc/ima/policy.conf` (`0640`, rendered from
     `${module_name}/ima_policy.conf.erb`). If the node's `init_systems` fact
-    includes `systemd` it installs `import_ima_rules.service` (enabled but
-    `ensure => stopped`) and hard links the policy to
-    `/etc/ima/ima-policy.systemd` via an `exec` (`policy.pp`); otherwise
-    it installs the SysV `/etc/init.d/import_ima_rules` script (`policy.pp`).
-  - `exec { 'load_ima_policy' }` (`policy.pp`) cats the policy into
+    includes `systemd` it installs `import_ima_rules.service`
+    (`ensure => stopped`, `enable => $load_at_boot`; undef leaves it alone),
+    reloads systemd when the unit file changes, and hard links the policy to
+    `/etc/ima/ima-policy.systemd` via an `exec` (`policy.pp`). That link is
+    vestigial — nothing reads it — and is kept only until the next major
+    (#124). Otherwise it installs the SysV `/etc/init.d/import_ima_rules`
+    script (`policy.pp`), which ignores `$load_at_boot`.
+  - With `$load_at_boot` true (systemd only), the unit loads `/etc/ima/policy.conf` early in
+    boot on `ima=on` nodes, and a policy change raises `reboot_notify
+    { 'ima_policy' }` instead of loading at runtime (a second write is
+    appended to the kernel policy, not swapped in). The policy is
+    deliberately not written to `/etc/ima/ima-policy`: systemd halts the boot
+    when the kernel rejects that file.
+  - Otherwise, `exec { 'load_ima_policy' }` (`policy.pp`) cats the policy into
     `/sys/kernel/security/ima/policy` — but **only when the running kernel
     already has `ima=on`** and only as a `refreshonly` subscriber to the policy
     file.

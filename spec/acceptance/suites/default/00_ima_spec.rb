@@ -59,6 +59,39 @@ describe 'ima class' do
     end
   end
 
+  context 'loading the policy at boot' do
+    let(:manifest) do
+      <<-EOF
+        include 'ima'
+        class { 'ima::policy': load_at_boot => true }
+      EOF
+    end
+
+    hosts.each do |host|
+      it 'runs puppet' do
+        apply_manifest_on(host, manifest, catch_failures: true)
+      end
+
+      it 'installs a valid unit' do
+        on(host, 'systemd-analyze verify import_ima_rules.service')
+      end
+
+      it 'loads the policy at boot' do
+        host.reboot
+        on(host, 'systemctl show -p Result --value import_ima_rules.service') do |result|
+          expect(result.stdout.strip).to eq('success')
+        end
+        # The kernel's built-in policy has no obj_type rules, so this one
+        # can only come from /etc/ima/policy.conf.
+        on(host, 'grep -q "^dont_measure obj_type=var_log_t" /sys/kernel/security/ima/policy')
+      end
+
+      it 'runs puppet idempotently' do
+        apply_manifest_on(host, manifest, catch_changes: true)
+      end
+    end
+  end
+
   context 'stricter rules' do
     if true # rubocop:disable Lint/LiteralAsCondition
       it 'fails to allow puppet to function in strict enforcing mode'

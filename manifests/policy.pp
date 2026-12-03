@@ -12,6 +12,28 @@
 #   Manage IMA policy capability.  Setting to false will stop IMA policy
 #   services on the system.
 #
+# @param load_at_boot
+#   Whether `import_ima_rules.service` loads `/etc/ima/policy.conf` into the
+#   kernel at boot, on nodes booted with `ima=on`.
+#
+#   * `true` enables the service
+#   * `false` disables it
+#   * `undef` leaves its enabled state alone
+#
+#   If the service is enabled, set `true` rather than leaving this undef:
+#   with undef, a policy change is also loaded at runtime, and the kernel
+#   appends it to the policy loaded at boot instead of replacing it.
+#
+#   With `true`, a change to the policy takes effect at the next reboot,
+#   and a reboot notification is raised; the policy is not also loaded at
+#   runtime, because the kernel would append it to the one loaded at boot.
+#
+#   A policy the kernel rejects makes the service fail; the node still
+#   boots. The policy is deliberately not written to `/etc/ima/ima-policy`,
+#   because systemd halts the boot when it cannot load that file. On EL10
+#   with Secure Boot enabled, the kernel accepts only a signed policy, so
+#   this service cannot load the unsigned policy this class writes.
+#
 # @param dont_watch_proc
 #   Disable IMA hashing of ``procfs`` filesystems
 #
@@ -48,6 +70,8 @@
 # @param dont_watch_initrc_var_log_t
 # @param dont_watch_rpm_var_cache_t
 # @param dont_watch_puppet_log_t
+#   Defaults to `false` on EL10 and later, where the `puppet_log_t` SELinux
+#   type does not exist in the policy.
 # @param dont_watch_auditd_log_t
 # @param dont_watch_auth_cache_t
 # @param dont_watch_fsadm_log_t
@@ -77,37 +101,38 @@
 #   Appraises all files **owned by root**
 #
 class ima::policy (
-  Boolean       $manage                      = true,
-  Boolean       $dont_watch_proc             = true,
-  Boolean       $dont_watch_sysfs            = true,
-  Boolean       $dont_watch_debugfs          = true,
-  Boolean       $dont_watch_tmpfs            = true,
-  Boolean       $dont_watch_ramfs            = true,
-  Boolean       $dont_watch_securityfs       = true,
-  Boolean       $dont_watch_devpts           = true,
-  Boolean       $dont_watch_binfmtfs         = true,
-  Boolean       $dont_watch_selinux          = true,
-  Boolean       $dont_watch_nfs              = true,
-  Boolean       $dont_watch_cgroup           = true,
-  Boolean       $dont_watch_initrc_var_log_t = true,
-  Boolean       $dont_watch_rpm_var_cache_t  = true,
-  Boolean       $dont_watch_puppet_log_t     = true,
-  Boolean       $dont_watch_auditd_log_t     = true,
-  Boolean       $dont_watch_auth_cache_t     = true,
-  Boolean       $dont_watch_fsadm_log_t      = true,
-  Boolean       $dont_watch_rsync_log_t      = true,
-  Boolean       $dont_watch_getty_log_t      = true,
-  Boolean       $dont_watch_nscd_log_t       = true,
-  Boolean       $dont_watch_cron_log_t       = true,
-  Boolean       $dont_watch_lastlog_t        = true,
-  Boolean       $dont_watch_var_log_t        = true,
-  Boolean       $dont_watch_wtmp_t           = true,
-  Array[String] $dont_watch_list             = [],
-  Boolean       $measure_root_read_files     = false,
-  Boolean       $measure_file_mmap           = false,
-  Boolean       $measure_bprm_check          = false,
-  Boolean       $measure_module_check        = false,
-  Boolean       $appraise_fowner             = false,
+  Boolean           $manage                      = true,
+  Optional[Boolean] $load_at_boot                = undef,
+  Boolean           $dont_watch_proc             = true,
+  Boolean           $dont_watch_sysfs            = true,
+  Boolean           $dont_watch_debugfs          = true,
+  Boolean           $dont_watch_tmpfs            = true,
+  Boolean           $dont_watch_ramfs            = true,
+  Boolean           $dont_watch_securityfs       = true,
+  Boolean           $dont_watch_devpts           = true,
+  Boolean           $dont_watch_binfmtfs         = true,
+  Boolean           $dont_watch_selinux          = true,
+  Boolean           $dont_watch_nfs              = true,
+  Boolean           $dont_watch_cgroup           = true,
+  Boolean           $dont_watch_initrc_var_log_t = true,
+  Boolean           $dont_watch_rpm_var_cache_t  = true,
+  Boolean           $dont_watch_puppet_log_t     = Integer($facts['os']['release']['major']) < 10,
+  Boolean           $dont_watch_auditd_log_t     = true,
+  Boolean           $dont_watch_auth_cache_t     = true,
+  Boolean           $dont_watch_fsadm_log_t      = true,
+  Boolean           $dont_watch_rsync_log_t      = true,
+  Boolean           $dont_watch_getty_log_t      = true,
+  Boolean           $dont_watch_nscd_log_t       = true,
+  Boolean           $dont_watch_cron_log_t       = true,
+  Boolean           $dont_watch_lastlog_t        = true,
+  Boolean           $dont_watch_var_log_t        = true,
+  Boolean           $dont_watch_wtmp_t           = true,
+  Array[String]     $dont_watch_list             = [],
+  Boolean           $measure_root_read_files     = false,
+  Boolean           $measure_file_mmap           = false,
+  Boolean           $measure_bprm_check          = false,
+  Boolean           $measure_module_check        = false,
+  Boolean           $appraise_fowner             = false,
 ) {
   include 'ima'
 
@@ -157,18 +182,28 @@ class ima::policy (
     }
 
     if member($facts['init_systems'], 'systemd') {
-      # Create a hardlink to the custom policy so it is loaded by
-      # systemd at startup.
       file { '/usr/lib/systemd/system/import_ima_rules.service':
         ensure => file,
         mode   => '0644',
         source => "puppet:///modules/${module_name}/import_ima_rules.service"
       }
+      # Puppet's service provider reloads systemd only when it starts or
+      # restarts a unit, and this one is never started by Puppet.
+      exec { 'import_ima_rules_daemon_reload':
+        command     => 'systemctl daemon-reload',
+        refreshonly => true,
+        path        => '/sbin:/bin:/usr/sbin:/usr/bin',
+        subscribe   => File['/usr/lib/systemd/system/import_ima_rules.service']
+      }
       service { 'import_ima_rules.service':
         ensure  => stopped,
-        enable  => true,
-        require => File['/usr/lib/systemd/system/import_ima_rules.service']
+        enable  => $load_at_boot,
+        require => Exec['import_ima_rules_daemon_reload']
       }
+      # Vestigial: nothing reads /etc/ima/ima-policy.systemd (systemd reads
+      # /etc/ima/ima-policy), and the link goes stale once Puppet replaces
+      # policy.conf. Kept only to avoid a breaking change; see
+      # https://github.com/simp/pupmod-simp-ima/issues/124.
       exec { 'systemd_load_policy':
         command => 'ln /etc/ima/policy.conf /etc/ima/ima-policy.systemd',
         creates => '/etc/ima/ima-policy.systemd',
@@ -190,12 +225,23 @@ class ima::policy (
     }
 
     if $facts['cmdline']['ima'] == 'on' {
-      exec { 'load_ima_policy':
-        command     => 'cat /etc/ima/policy.conf > /sys/kernel/security/ima/policy',
-        refreshonly => true,
-        path        => '/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin',
-        subscribe   => File['/etc/ima/policy.conf'],
-        require     => Class['ima']
+      if $load_at_boot and member($facts['init_systems'], 'systemd') {
+        reboot_notify { 'ima_policy':
+          reason    => 'The IMA policy changed; it is loaded at boot by import_ima_rules.service.',
+          subscribe => [
+            File['/etc/ima/policy.conf'],
+            Service['import_ima_rules.service'],
+          ],
+        }
+      }
+      else {
+        exec { 'load_ima_policy':
+          command     => 'cat /etc/ima/policy.conf > /sys/kernel/security/ima/policy',
+          refreshonly => true,
+          path        => '/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin',
+          subscribe   => File['/etc/ima/policy.conf'],
+          require     => Class['ima']
+        }
       }
     }
   }
@@ -207,6 +253,7 @@ class ima::policy (
       service { 'import_ima_rules.service':
         ensure => stopped,
         enable => false,
+        before => File['/usr/lib/systemd/system/import_ima_rules.service'],
       }
     }
     else {

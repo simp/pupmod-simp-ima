@@ -51,15 +51,16 @@ This module is optimally designed for use within a larger SIMP ecosystem, but it
 > Inserting poorly-formed or incorrect policy into the IMA policy file could
 > cause your system to become read-only. This can be temporarily remedied by
 > rebooting and setting ima_appraise to fix in the kernel command line
-> parameters. This is the current case with the way the module manages the
-> policy and it is not recommended to use this section of the module at this
-> time.
+> parameters. Enable the `measure_*` and `appraise_fowner` settings one at a
+> time (see Limitations).
 
 --------------------------------------------------------------------------------
 
 This module will:
 *  Enable IMA on the host
-  * (*OPTIONAL*) Manage the IMA policy (BROKEN - See Limitations)
+  * (*OPTIONAL*) Manage the IMA policy (see the warning above and Limitations)
+  * (*OPTIONAL*) Load the IMA policy at boot, with
+    `ima::policy::load_at_boot: true`
 
 
 ### Beginning with the IMA module
@@ -82,6 +83,23 @@ This removes systems parameters managed IMA.  The classes can then be removed.
 
 ## Usage
 
+### Loading the IMA policy at boot
+
+`ima::policy` writes the policy to `/etc/ima/policy.conf`. To load it at
+every boot on nodes booted with `ima=on`, set:
+
+```yaml
+ima::policy::load_at_boot: true
+```
+
+This enables `import_ima_rules.service`. A later change to the policy takes
+effect at the next reboot, and Puppet reports that a reboot is required.
+If the kernel rejects the policy, the service fails and the node still boots
+with the kernel's built-in policy; check `systemctl status import_ima_rules`.
+
+On EL10 with Secure Boot enabled, the kernel accepts only a signed policy,
+so the service cannot load the unsigned policy this module writes.
+
 ## Reference
 
 Please refer to the inline documentation within each source file, or to the
@@ -99,14 +117,13 @@ The default configuration of this module updates EFI boot parameters if they are
 present. If the system relies upon BIOS for boot, ensure there is not an EFI
 grub.cfg or grub2.cfg present or the BIOS grub config file will not be updated.
 
-The current RedHat implementation of IMA does not seem to work after inserting
-our default policy (generated example in `spec/files/default_ima_policy.conf`).
-It causes the system to become read-only, even though it is only using supported
-configuration elements. The module will be updated soon with more sane defaults
-to allow for at least the minimal amount of a system to be measured.
+On EL9 and EL10, the default policy (generated example in
+`spec/files/default_ima_policy.conf`) loads at boot and Puppet keeps running.
+The stricter `measure_*` and `appraise_fowner` settings can make the system
+read-only.
 
 To get started, include the `ima::policy` class and set these parameters.
-From there, they can be changed to `true` on one by one:
+From there, they can be changed to `true` one by one:
 
 ```yaml
 ima::policy::measure_root_read_files: false
